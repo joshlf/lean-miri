@@ -40,6 +40,7 @@ def runtimeChecks : Array (String × Bool) := #[
   ("MiriTests/MemoryState/MemoryStateKeyedTableProfiles.lean", true),
   ("MiriTests/Native/BytesOwnership.lean", true),
   ("MiriTests/Place/Actual.lean", true),
+  ("MiriTests/Regression/CallTempAllocsCleanup.lean", true),
   ("MiriTests/Regression/ChoicePolicy.lean", false),
   ("MiriTests/Regression/DeadlineMachine.lean", true),
   ("MiriTests/Regression/MapValues.lean", true),

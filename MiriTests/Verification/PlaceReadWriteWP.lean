@@ -11,11 +11,14 @@ local notation "State" => MachineHooks.State K U
 -- An immediate uninit read fails at the state with no touched allocation.
 example (config : Config) (limits : ExecutionMachine.Limits) (choice : C)
     (layout : LocalLayout) (before : State) (onError : StepError → State → Prop)
-    (readable : isPrimitiveReadable (localMemoryLayout layout).backendRepr = true) :
+    (readable : isPrimitiveReadable (localMemoryLayout layout).backendRepr = true)
+    (hDeinit : config.deinitMovedPlace = false)
+    (hAccess : config.access.deinitMovedPlace = false) :
     wp ((ExecutionMachine.rvalueHooks config limits).readImmediate choice ⟨.immediate .uninit, layout⟩)
       (fun _ _ => False) onError before =
       onError (config.access.memoryError .invalidUninitBytes)
         {before with machine := config.access.retainTouched before.machine none} := by
+  rw [Miri.Verification.PlaceReadWriteWP.wp_canonicalRead config limits choice _ _ onError hDeinit hAccess]
   simp only [miri_initial_wp, readable, ↓reduceIte]
 
 -- A direct memory write delivers the actual post-write state to validity.
@@ -45,7 +48,9 @@ example (config : Config) (limits : ExecutionMachine.Limits) (choice : C)
     (width : primitive.size config.access.runtime = .ok (localMemoryLayout operand.layout).size)
     (component : selected.range.subrange (allocRange Size.ZERO (localMemoryLayout operand.layout).size) =
       .ok range)
-    (uninitialized : selected.allocation.initializationMask.isRangeInitialized range = .ok (.error bad)) :
+    (uninitialized : selected.allocation.initializationMask.isRangeInitialized range = .ok (.error bad))
+    (hDeinit : config.deinitMovedPlace = false)
+    (hAccess : config.access.deinitMovedPlace = false) :
     let access := getPlaceAlloc before.machine.memory ⟨before.machine, none⟩
       ⟨memory, localMemoryLayout operand.layout⟩ config.access.runtime config.access.ghostMode
       config.access.globalKind config.access.globalHooks (PlaceMachine.accessHooks config.access)
@@ -58,9 +63,9 @@ example (config : Config) (limits : ExecutionMachine.Limits) (choice : C)
         {before with machine := (config.access.retainTouched
           {access.hooks.machine with memory := access.memory} access.touched)}) := by
   intro access loaded
-  rw [RvalueWP.canonical_readImmediate,
+  rw [RvalueWP.canonical_readImmediate, ExecutionMachine.withValidation_access config limits hDeinit,
     MemoryWP.scalarRead_access_iff config.access before operand memory primitive validRange access
-      indirect backend width rfl]
+      indirect backend width rfl _ onError hAccess]
   exact MemoryWP.scalarLoad_uninit_resultPre_iff config.access before (localMemoryLayout operand.layout)
     primitive access selected range bad loaded component uninitialized _ onError
 
