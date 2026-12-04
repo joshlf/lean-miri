@@ -69,6 +69,9 @@ structure Config (K User C Other Extern Host : Type) where
   pointeeLayout : C → TyId → M K User LocalLayout
   terminators : TerminatorMachine.Hooks K User Host
   preemptionChoice : C → M K User Bool
+  /-- Opt-in flag: when `true`, preserve `panic.driver` as configured instead of
+  wrapping it with `FunctionCalls.bindUnwind h.panic.driver helpers`. -/
+  preservePanicDriver : Bool := false
 
 private def lift (result : Except StepError A) : M K U A :=
   match result with | .ok value => pure value | .error error => throw error
@@ -325,7 +328,9 @@ abbrev terminatorHooks [DecidableEq K] (h : Config K U C O X Host) (limits : Lim
   let helpers := ExecutionCalls.helpers h.helpers calls
   let panic := {h.panic with
     evalOperand := eval
-    driver := FunctionCalls.bindUnwind h.panic.driver helpers}
+    driver :=
+      if h.preservePanicDriver then h.panic.driver
+      else FunctionCalls.bindUnwind h.panic.driver helpers}
   let control := ExecutionControl.hooks h.control.bodySpan h.lifecycle h.access
     (projectionHooks h).place h.copy h.retag helpers h.unwindTerminateFunction
   {

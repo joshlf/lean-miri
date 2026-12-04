@@ -400,7 +400,9 @@ def assertPanicEffect (config : Config) (limits : Limits) (choice : C)
   let call := ExecutionMachine.callHooks checked limits
   let panic := { checked.panic with
     evalOperand := fun c op => OperandMachine.evalOperand (ExecutionMachine.operandHooks checked) c op none
-    driver := FunctionCalls.bindUnwind checked.panic.driver (ExecutionCalls.helpers checked.helpers call) }
+    driver :=
+      if checked.preservePanicDriver then checked.panic.driver
+      else FunctionCalls.bindUnwind checked.panic.driver (ExecutionCalls.helpers checked.helpers call) }
   Panic.assertPanic panic choice message unwind
 
 @[spec] theorem canonical_assertPanic (config : Config) (limits : Limits) (choice : C)
