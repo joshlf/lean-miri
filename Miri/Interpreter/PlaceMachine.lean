@@ -361,15 +361,31 @@ def allocateStack [DecidableEq K] (config : AllocationConfig K User) (layout : L
   let pointer ← allocateStackRaw config layout.layout.size layout.layout.align.abi
   return ⟨⟨pointer,.none,none⟩,layout⟩
 
+/-- Free a temporary stack allocation if `action` fails, preserving the original error. -/
+def cleanupStackAllocOnError
+    (deallocateStack : Pointer (Option Provenance) → M K User Unit)
+    (ptr : Pointer (Option Provenance))
+    (action : M K User A) : M K User A := fun s =>
+  match action s with
+  | .ok val s' => .ok val s'
+  | .error err s' =>
+    match deallocateStack ptr s' with
+    | .ok () s'' => .error err s''
+    | .error _ s'' => .error err s''
+
 /-- Non-failing evaluation-time snapshot for `CopyNonOverlapping` in
 `deinitMovedPlace` mode: when `origOp` is a sized indirect place backed by a
 live in-bounds allocation, copies its raw evaluation-time bytes into a fresh
 stack buffer and, when `isMove = true` and the place is aligned and mutable,
 marks the moved source bytes raw `.uninit` immediately so later operands observe
 move invalidation; otherwise returns `none` without mutating state so `copyWith`
-reports the canonical error in `(count, src, dst)` read order. -/
+reports the canonical error in `(count, src, dst)` read order. If a fallible
+operation fails after the snapshot stack slot is allocated, frees that slot
+before rethrowing the original error. -/
 def trySnapshotMPlace [DecidableEq K] (config : AccessConfig K User)
-    (allocCfg : AllocationConfig K User) (origOp : OpTy Provenance)
+    (allocCfg : AllocationConfig K User)
+    (deallocateStack : Pointer (Option Provenance) → M K User Unit)
+    (origOp : OpTy Provenance)
     (isMove : Bool) :
     M K User (Option (MPlaceTy Provenance)) := do
   let .indirect mplace := origOp.op | return none
@@ -385,16 +401,17 @@ def trySnapshotMPlace [DecidableEq K] (config : AccessConfig K User)
   | .error _ => return none
   | .ok _ =>
     let snap ← allocateStack allocCfg origOp.layout
-    copyRawMPlace config ⟨{ mplace with misaligned := none }, origOp.layout⟩ snap
-    if isMove && mplace.misaligned.isNone then
-      let state ← get
-      let checkWrite :=
-        getPlaceAllocMut state.machine.memory ⟨state.machine, none⟩ probePlace
-          config.runtime config.ghostMode config.globalKind config.globalHooks
-          (rawAccessHooks config) config.dynamicLayout
-      match checkWrite.outcome with
-      | .ok _ => writeMemoryRawUninit config ⟨mplace, origOp.layout⟩
-      | .error _ => pure ()
+    cleanupStackAllocOnError deallocateStack snap.mplace.ptr do
+      copyRawMPlace config ⟨{ mplace with misaligned := none }, origOp.layout⟩ snap
+      if isMove && mplace.misaligned.isNone then
+        let state ← get
+        let checkWrite :=
+          getPlaceAllocMut state.machine.memory ⟨state.machine, none⟩ probePlace
+            config.runtime config.ghostMode config.globalKind config.globalHooks
+            (rawAccessHooks config) config.dynamicLayout
+        match checkWrite.outcome with
+        | .ok _ => writeMemoryRawUninit config ⟨mplace, origOp.layout⟩
+        | .error _ => pure ()
     return some snap
 
 /-- Read an indirect operand whose evaluation-time bytes were snapshotted into

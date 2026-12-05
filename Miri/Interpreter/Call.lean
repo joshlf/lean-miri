@@ -168,10 +168,20 @@ def setSpan (h : Hooks) (span : SpanRef) : M Unit := do
   let frame ← h.getFrame
   h.setFrame { frame with location := .unwinding span }
 
+def deallocateTempArgsList (h : Hooks) (choice : C) :
+    List (Pointer (Option P)) → Option StepError → S → EStateM.Result StepError S Unit
+  | [], none, s => .ok () s
+  | [], some err, s => .error err s
+  | ptr :: rest, firstErr, s =>
+    match h.deallocateStack choice ptr s with
+    | .ok () s' => deallocateTempArgsList h choice rest firstErr s'
+    | .error err s' =>
+      deallocateTempArgsList h choice rest
+        (match firstErr with | some prev => some prev | none => some err) s'
+
 def deallocateTempArgs (h : Hooks) (choice : C)
-    (tempAllocs : Array (Pointer (Option P))) : M Unit := do
-  for ptr in tempAllocs do
-    h.deallocateStack choice ptr
+    (tempAllocs : Array (Pointer (Option P))) : M Unit :=
+  deallocateTempArgsList h choice tempAllocs.toList none
 
 def cleanupTempArgsOnError (h : Hooks) (choice : C)
     (tempAllocs : Array (Pointer (Option P))) (action : M A) : M A := fun s =>
@@ -186,7 +196,10 @@ theorem deallocateTempArgs_empty (h : Hooks) (choice : C)
     (temps : Array (Pointer (Option P))) (hEmpty : temps.isEmpty = true) :
     deallocateTempArgs h choice temps = pure () := by
   cases temps with
-  | mk xs => cases xs <;> simp_all [deallocateTempArgs]
+  | mk xs =>
+    cases xs with
+    | nil => rfl
+    | cons _ _ => simp at hEmpty
 
 theorem cleanupTempArgsOnError_empty (h : Hooks) (choice : C)
     (temps : Array (Pointer (Option P))) (hEmpty : temps.isEmpty = true)

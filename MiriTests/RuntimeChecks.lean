@@ -44,6 +44,7 @@ def runtimeChecks : Array (String × Bool) := #[
   ("MiriTests/Regression/ChoicePolicy.lean", false),
   ("MiriTests/Regression/DeadlineMachine.lean", true),
   ("MiriTests/Regression/MapValues.lean", true),
+  ("MiriTests/Regression/TrySnapshotMPlaceCleanup.lean", true),
   ("MiriTests/Regression/ZeroWidth.lean", true),
   ("MiriTests/Rvalue/Homogeneity.lean", true),
   ("MiriTests/Rvalue/Rvalue.lean", false),

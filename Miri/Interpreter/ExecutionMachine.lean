@@ -363,6 +363,19 @@ def callHooks [DecidableEq K] (h : Config K U C O X Host) (limits : Limits) : Ca
     limits.retag limits.callDispatch operands (projectionHooks h) h.functions virtual
     h.varArgs h.arithmetic intrinsic
 
+private def deallocateTempStackAllocsList
+    (dealloc : Pointer (Option Provenance) → M K U Unit) :
+    List (Pointer (Option Provenance)) → Option StepError → State K U →
+      EStateM.Result StepError (State K U) Unit
+  | [], none, s => .ok () s
+  | [], some err, s => .error err s
+  | ptr :: rest, firstErr, s =>
+    match dealloc ptr s with
+    | .ok () s' => deallocateTempStackAllocsList dealloc rest firstErr s'
+    | .error err s' =>
+      deallocateTempStackAllocsList dealloc rest
+        (match firstErr with | some prev => some prev | none => some err) s'
+
 private def cleanupTempStackAllocsOnError
     (dealloc : Pointer (Option Provenance) → M K U Unit)
     (ptrs : Array (Pointer (Option Provenance)))
@@ -370,9 +383,7 @@ private def cleanupTempStackAllocsOnError
   match action s with
   | .ok val s' => .ok val s'
   | .error err s' =>
-    let freeAll : M K U Unit := do
-      for ptr in ptrs do dealloc ptr
-    match freeAll s' with
+    match deallocateTempStackAllocsList dealloc ptrs.toList none s' with
     | .ok () s'' => .error err s''
     | .error _ s'' => .error err s''
 
@@ -380,15 +391,13 @@ private def cleanupTempStackAllocs
     (dealloc : Pointer (Option Provenance) → M K U Unit)
     (ptrs : Array (Pointer (Option Provenance)))
     (action : M K U A) : M K U A := fun s =>
-  let freeAll : M K U Unit := do
-    for ptr in ptrs do dealloc ptr
   match action s with
   | .ok val s' =>
-    match freeAll s' with
+    match deallocateTempStackAllocsList dealloc ptrs.toList none s' with
     | .ok () s'' => .ok val s''
     | .error err s'' => .error err s''
   | .error err s' =>
-    match freeAll s' with
+    match deallocateTempStackAllocsList dealloc ptrs.toList none s' with
     | .ok () s'' => .error err s''
     | .error _ s'' => .error err s''
 
@@ -396,18 +405,18 @@ def evalCopyNonOverlappingDeinit [DecidableEq K]
     (h : Config K U C O X Host) (operands : OperandMachine.Hooks K U C)
     (baseHooks : MemoryIntrinsicHooks Provenance (State K U) C)
     (c : C) (args : MIR.CopyNonOverlapping) : M K U Unit := do
+  let dealloc := h.lifecycle.storage.deallocateStack
   let evalAndSnap := fun (mirOp : MIR.Operand)
       (acc : Array (Pointer (Option Provenance))) => do
     let isMove := mirOp matches .Move _
     let origOp ← OperandMachine.evalOperand operands c mirOp none
     modify fun s =>
       { s with machine := { s.machine with pendingMoveDeinit := false } }
-    match ← PlaceMachine.trySnapshotMPlace h.access h.allocation origOp isMove with
+    match ← PlaceMachine.trySnapshotMPlace h.access h.allocation dealloc origOp isMove with
     | none => pure (origOp, origOp, none, isMove, acc)
     | some snap =>
       let proxyOp : OpTy Provenance := ⟨.indirect snap.mplace, origOp.layout⟩
       pure (proxyOp, origOp, some snap, isMove, acc.push snap.mplace.ptr)
-  let dealloc := h.lifecycle.storage.deallocateStack
   let (srcProxy, srcOrig, srcSnap?, srcMove, p1) ←
     evalAndSnap args.source #[]
   let (dstProxy, dstOrig, dstSnap?, dstMove, p2) ←

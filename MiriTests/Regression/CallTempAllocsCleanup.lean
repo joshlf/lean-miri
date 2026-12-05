@@ -14,6 +14,7 @@ private structure TestState where
   nextTempOffset : Nat := 100
   allocated : Array (Pointer (Option Nat)) := #[]
   live : Array (Pointer (Option Nat)) := #[]
+  deallocAttempted : Array (Pointer (Option Nat)) := #[]
   deallocated : Array (Pointer (Option Nat)) := #[]
   deinitCalled : Array (Pointer (Option Nat)) := #[]
   deriving Repr
@@ -56,7 +57,7 @@ private def dummyFrame : Frame Nat LocalLayout Unit where
 
 private def baseHooks
     (instanceKindFn : CallInstance → CallM TestState CallInstanceKind)
-    (deallocFail : Option StepError := none)
+    (deallocFailOn : Pointer (Option Nat) → Option StepError := fun _ => none)
     (resolveVirtualFn : CallInstance → DefId → Nat → Unit → Array (FnArg Nat) →
       CallM TestState (CallInstance × Unit × Array (FnArg Nat)) :=
       fun _ _ _ _ _ => throw (.unsupported "unused resolveVirtual")) :
@@ -153,10 +154,12 @@ private def baseHooks
   isForeignItem := fun _ => pure false
   deallocateStack := fun _ ptr => do
     modify fun st => { st with
+      deallocAttempted := st.deallocAttempted.push ptr }
+    if let some err := deallocFailOn ptr then
+      throw err
+    modify fun st => { st with
       deallocated := st.deallocated.push ptr
       live := st.live.filter (· != ptr) }
-    if let some err := deallocFail then
-      throw err
 
 private def checkEvalCallTerminatorInstanceKindError : IO Unit := do
   let expectedErr : StepError := .invalidProgram "missing instance kind"
@@ -182,10 +185,11 @@ private def checkEvalCallTerminatorInstanceKindError : IO Unit := do
 
 private def checkDirectInitFnCallStepPreservesErrorOnDeallocFailure : IO Unit := do
   let expectedErr : StepError := .unsupported "instanceKind lookup failed"
-  let secondaryErr : StepError := .invalidProgram "secondary dealloc failure"
-  let h := baseHooks (fun _ => throw expectedErr) (deallocFail := some secondaryErr)
+  let secondaryErr : StepError := .invalidProgram "secondary dealloc failure on ptrA"
   let ptrA := mkPtr 201
   let ptrB := mkPtr 202
+  let h := baseHooks (fun _ => throw expectedErr)
+    (deallocFailOn := fun ptr => if ptr == ptrA then some secondaryErr else none)
   let req : CallRequest Nat Unit Unit Unit := {
     callee := .Instance 99
     callerAbi := ()
@@ -204,8 +208,40 @@ private def checkDirectInitFnCallStepPreservesErrorOnDeallocFailure : IO Unit :=
       s!"expected original instanceKind error to be preserved, got {reprStr err}"
   | .ok _ =>
     throw (IO.userError "expected instanceKind error, got ok")
-  assertTrue (st.deallocated == #[ptrA])
-    s!"expected cleanupTempArgsOnError to invoke deallocateStack starting at ptrA, got {reprStr st.deallocated}"
+  assertTrue (st.deallocAttempted == #[ptrA, ptrB])
+    s!"expected cleanupTempArgsOnError to attempt all slots #[ptrA, ptrB], got {reprStr st.deallocAttempted}"
+  assertTrue (st.deallocated == #[ptrB] && st.live == #[ptrA])
+    s!"expected ptrB to be freed after ptrA failed: deallocated={reprStr st.deallocated}, live={reprStr st.live}"
+
+private def checkDeallocateTempArgsAttemptsAllOnFirstFailure : IO Unit := do
+  let firstErr : StepError := .invalidProgram "first slot dealloc failed"
+  let secondErr : StepError := .invalidProgram "second slot dealloc failed"
+  let ptrA := mkPtr 401
+  let ptrB := mkPtr 402
+  -- Subcase 1: first slot fails, second slot succeeds.
+  let h1 := baseHooks (fun _ => throw (.unsupported "unused"))
+    (deallocFailOn := fun ptr => if ptr == ptrA then some firstErr else none)
+  let init : TestState := { allocated := #[ptrA, ptrB], live := #[ptrA, ptrB] }
+  let (st1, res1) := Call.run (Call.deallocateTempArgs h1 () #[ptrA, ptrB]) init
+  assertTrue (res1 == .error firstErr)
+    s!"expected first dealloc error to be returned, got {reprStr res1}"
+  assertTrue (st1.deallocAttempted == #[ptrA, ptrB])
+    s!"expected both slots to be attempted, got {reprStr st1.deallocAttempted}"
+  assertTrue (st1.deallocated == #[ptrB] && st1.live == #[ptrA])
+    s!"expected ptrB to be freed despite ptrA failure: deallocated={reprStr st1.deallocated}, live={reprStr st1.live}"
+  -- Subcase 2: both slots fail; both are attempted and first error is preserved.
+  let h2 := baseHooks (fun _ => throw (.unsupported "unused"))
+    (deallocFailOn := fun ptr =>
+      if ptr == ptrA then some firstErr
+      else if ptr == ptrB then some secondErr
+      else none)
+  let (st2, res2) := Call.run (Call.deallocateTempArgs h2 () #[ptrA, ptrB]) init
+  assertTrue (res2 == .error firstErr)
+    s!"expected first dealloc error to be preserved when both fail, got {reprStr res2}"
+  assertTrue (st2.deallocAttempted == #[ptrA, ptrB])
+    s!"expected both slots to be attempted when both fail, got {reprStr st2.deallocAttempted}"
+  assertTrue (st2.deallocated.isEmpty && st2.live == #[ptrA, ptrB])
+    s!"expected neither slot marked freed when both fail: deallocated={reprStr st2.deallocated}, live={reprStr st2.live}"
 
 private def checkVirtualDispatchThenInstanceKindFailure : IO Unit := do
   let expectedErr : StepError := .invalidProgram "resolved concrete instance missing kind"
@@ -235,6 +271,7 @@ private def checkVirtualDispatchThenInstanceKindFailure : IO Unit := do
 def runChecks : IO Unit := do
   checkEvalCallTerminatorInstanceKindError
   checkDirectInitFnCallStepPreservesErrorOnDeallocFailure
+  checkDeallocateTempArgsAttemptsAllOnFirstFailure
   checkVirtualDispatchThenInstanceKindFailure
   IO.println "Call tempAllocs cleanup on instanceKind error: PASS"
 

@@ -94,4 +94,89 @@ example (config : Config) (limits : ExecutionMachine.Limits) (choice : C)
 #print axioms Miri.Verification.PlaceReadWriteWP.immediateWritePre_scalar
 #print axioms Miri.Verification.PlaceReadWriteWP.actionPre_copyRuntimePlace
 
+/-- If `copyRawMPlace` fails after `PlaceMachine.trySnapshotMPlace` allocates a
+temporary stack slot, `trySnapshotMPlace` invokes `deallocateStack` on that slot
+and preserves the original error. -/
+theorem trySnapshotMPlace_copyRawMPlace_error_frees_snapshot
+    (accessCfg : PlaceMachine.AccessConfig K U)
+    (allocCfg : PlaceMachine.AllocationConfig K U)
+    (deallocateStack : Pointer (Option Provenance) → PlaceMachine.M K U Unit)
+    (origOp : OpTy Provenance) (mplace : MemPlace Provenance)
+    (isMove : Bool) (before allocated failed cleaned : State)
+    (snap : MPlaceTy Provenance) (err : StepError)
+    (hIndirect : origOp.op = .indirect mplace)
+    (hSized : origOp.layout.layout.isSized = true)
+    (hRead : (getPlaceAlloc before.machine.memory ⟨before.machine, none⟩
+      ⟨{ mplace with misaligned := none }, localMemoryLayout origOp.layout⟩
+      accessCfg.runtime accessCfg.ghostMode accessCfg.globalKind accessCfg.globalHooks
+      (PlaceMachine.rawAccessHooks accessCfg) accessCfg.dynamicLayout).outcome.isOk = true)
+    (hAlloc : PlaceMachine.allocateStack allocCfg origOp.layout before = .ok snap allocated)
+    (hCopy : PlaceMachine.copyRawMPlace accessCfg
+      ⟨{ mplace with misaligned := none }, origOp.layout⟩ snap allocated = .error err failed)
+    (hFree : deallocateStack snap.mplace.ptr failed = .ok () cleaned) :
+    PlaceMachine.trySnapshotMPlace accessCfg allocCfg deallocateStack origOp isMove before =
+      .error err cleaned := by
+  cases hCheck : (getPlaceAlloc before.machine.memory ⟨before.machine, none⟩
+      ⟨{ mplace with misaligned := none }, localMemoryLayout origOp.layout⟩
+      accessCfg.runtime accessCfg.ghostMode accessCfg.globalKind accessCfg.globalHooks
+      (PlaceMachine.rawAccessHooks accessCfg) accessCfg.dynamicLayout).outcome with
+  | error e => simp [hCheck, Except.isOk, Except.toBool] at hRead
+  | ok v =>
+    simp only [PlaceMachine.trySnapshotMPlace, hIndirect, hSized, Bool.not_true,
+      Bool.false_eq_true, ↓reduceIte, get, MonadState.get, getThe, MonadStateOf.get,
+      EStateM.get, bind, Bind.bind, EStateM.bind, hCheck, hAlloc,
+      PlaceMachine.cleanupStackAllocOnError, hCopy, hFree]
+
+/-- If `writeMemoryRawUninit` fails after `PlaceMachine.trySnapshotMPlace`
+allocates and populates the snapshot slot, `trySnapshotMPlace` still frees that
+snapshot slot and preserves the original `writeMemoryRawUninit` error (even if
+`deallocateStack` itself fails). -/
+theorem trySnapshotMPlace_writeMemoryRawUninit_error_frees_snapshot
+    (accessCfg : PlaceMachine.AccessConfig K U)
+    (allocCfg : PlaceMachine.AllocationConfig K U)
+    (deallocateStack : Pointer (Option Provenance) → PlaceMachine.M K U Unit)
+    (origOp : OpTy Provenance) (mplace : MemPlace Provenance)
+    (before allocated copied failed cleaned : State)
+    (snap : MPlaceTy Provenance) (err : StepError)
+    (hIndirect : origOp.op = .indirect mplace)
+    (hSized : origOp.layout.layout.isSized = true)
+    (hAligned : mplace.misaligned = none)
+    (hRead : (getPlaceAlloc before.machine.memory ⟨before.machine, none⟩
+      ⟨{ mplace with misaligned := none }, localMemoryLayout origOp.layout⟩
+      accessCfg.runtime accessCfg.ghostMode accessCfg.globalKind accessCfg.globalHooks
+      (PlaceMachine.rawAccessHooks accessCfg) accessCfg.dynamicLayout).outcome.isOk = true)
+    (hAlloc : PlaceMachine.allocateStack allocCfg origOp.layout before = .ok snap allocated)
+    (hCopy : PlaceMachine.copyRawMPlace accessCfg
+      ⟨{ mplace with misaligned := none }, origOp.layout⟩ snap allocated = .ok () copied)
+    (hWriteCheck : (getPlaceAllocMut copied.machine.memory ⟨copied.machine, none⟩
+      ⟨{ mplace with misaligned := none }, localMemoryLayout origOp.layout⟩
+      accessCfg.runtime accessCfg.ghostMode accessCfg.globalKind accessCfg.globalHooks
+      (PlaceMachine.rawAccessHooks accessCfg) accessCfg.dynamicLayout).outcome.isOk = true)
+    (hWriteFail : PlaceMachine.writeMemoryRawUninit accessCfg ⟨mplace, origOp.layout⟩ copied =
+      .error err failed)
+    (hFree : (match deallocateStack snap.mplace.ptr failed with | .ok () s | .error _ s => s) = cleaned) :
+    PlaceMachine.trySnapshotMPlace accessCfg allocCfg deallocateStack origOp true before =
+      .error err cleaned := by
+  cases hCheck : (getPlaceAlloc before.machine.memory ⟨before.machine, none⟩
+      ⟨{ mplace with misaligned := none }, localMemoryLayout origOp.layout⟩
+      accessCfg.runtime accessCfg.ghostMode accessCfg.globalKind accessCfg.globalHooks
+      (PlaceMachine.rawAccessHooks accessCfg) accessCfg.dynamicLayout).outcome with
+  | error e => simp [hCheck, Except.isOk, Except.toBool] at hRead
+  | ok v =>
+    cases hW : (getPlaceAllocMut copied.machine.memory ⟨copied.machine, none⟩
+        ⟨{ mplace with misaligned := none }, localMemoryLayout origOp.layout⟩
+        accessCfg.runtime accessCfg.ghostMode accessCfg.globalKind accessCfg.globalHooks
+        (PlaceMachine.rawAccessHooks accessCfg) accessCfg.dynamicLayout).outcome with
+    | error e => simp [hW, Except.isOk, Except.toBool] at hWriteCheck
+    | ok v2 =>
+      simp only [PlaceMachine.trySnapshotMPlace, hIndirect, hSized, Bool.not_true,
+        Bool.false_eq_true, ↓reduceIte, get, MonadState.get, getThe, MonadStateOf.get,
+        EStateM.get, bind, Bind.bind, EStateM.bind, hCheck, hAlloc,
+        PlaceMachine.cleanupStackAllocOnError, hCopy, hAligned, Option.isNone_none,
+        Bool.true_and, hW, hWriteFail]
+      cases hD : deallocateStack snap.mplace.ptr failed <;> simpa [hD] using hFree
+
+#print axioms trySnapshotMPlace_copyRawMPlace_error_frees_snapshot
+#print axioms trySnapshotMPlace_writeMemoryRawUninit_error_frees_snapshot
+
 end MiriTests.PlaceReadWriteWP
